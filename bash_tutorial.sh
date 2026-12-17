@@ -92,6 +92,50 @@ pause() {
 # end of the pause function
 }
 
+# Checks a typed command for things that are not safe to run in a lesson.
+# Prints the reason and returns 0 (true) if the command must be refused.
+#   $1 = the command the learner typed
+# start of the unsafe_cmd function
+unsafe_cmd() {
+    # store the typed command
+    local cmd="$1"
+    # ; & and > chain commands, run them in the background or overwrite files
+    if [[ "$cmd" == *";"* || "$cmd" == *"&"* || "$cmd" == *">"* ]]; then
+        # explain the problem
+        error_msg "Please type just the one command shown. The symbols ; & and > are not used here."
+        # refuse the command
+        return 0
+    # end of the symbol check
+    fi
+    # backticks and $( ) run a hidden second command inside the first
+    if [[ "$cmd" == *'`'* || "$cmd" == *'$('* ]]; then
+        # explain the problem
+        error_msg "Backticks and \$( ) are not used in this lesson."
+        # refuse the command
+        return 0
+    # end of the hidden-command check
+    fi
+    # commands that delete, move or affect the whole computer are refused anywhere
+    if [[ " $cmd " =~ [[:space:]\|](rm|rmdir|mv|sudo|su|dd|mkfs|shutdown|reboot|kill)[[:space:]] ]]; then
+        # explain the problem
+        error_msg "The command '${BASH_REMATCH[1]}' is not allowed in this tutorial."
+        # refuse the command
+        return 0
+    # end of the blocked-command check
+    fi
+    # find can delete or run other commands, so those options are refused too
+    if [[ " $cmd" =~ [[:space:]]-(delete|exec|execdir|ok|okdir)([[:space:]]|$) ]]; then
+        # explain the problem
+        error_msg "The find option '-${BASH_REMATCH[1]}' is not allowed in this tutorial."
+        # refuse the command
+        return 0
+    # end of the find-option check
+    fi
+    # nothing unsafe was found
+    return 1
+# end of the unsafe_cmd function
+}
+
 # Runs one practice example.
 #   $1 = explanation of the example
 #   $2 = the example command the learner should type
@@ -142,12 +186,8 @@ practice() {
             break
         # end of skip check
         fi
-        # block ; & and > to keep practice safe
-        if [[ "$user_cmd" == *";"* || "$user_cmd" == *"&"* || "$user_cmd" == *">"* ]]; then
-            # explain the problem
-            error_msg "Please type just the one command shown."
-            # say which symbols are not needed
-            echo "The symbols ; & and > are not used in this lesson."
+        # refuse anything unsafe (the helper explains why)
+        if unsafe_cmd "$user_cmd"; then
             # ask again
             continue
         # end of safety check
@@ -164,8 +204,9 @@ practice() {
         fi
         # label the start of the output
         echo -e "${GREEN}--- Output ---${RESET}"
-        # run exactly what the learner typed and save what it prints in the temporary file
-        eval "$user_cmd" > "$TMPOUT" 2>&1
+        # run exactly what the learner typed and save what it prints in the temporary file;
+        # input comes from /dev/null so a command with no file (e.g. "tr a-z A-Z") cannot hang
+        eval "$user_cmd" < /dev/null > "$TMPOUT" 2>&1
         # save the result code (0 means it worked, any other number means an error)
         local status=$?
         # show the learner what the command printed
@@ -180,8 +221,8 @@ practice() {
         fi
         # label the end of the output
         echo -e "${GREEN}--------------${RESET}"
-        # cd prints nothing, so show where we ended up
-        if [[ "$keyword" == "cd" ]]; then
+        # cd prints nothing, so show where we ended up (only if it worked)
+        if [[ "$keyword" == "cd" && $status -eq 0 ]]; then
             # print the folder the learner has moved into
             echo -e "You have moved. You are now in this folder: ${YELLOW}$(pwd)${RESET}"
         # end of cd check
@@ -258,7 +299,7 @@ challenge() {
     # only for challenges marked by comparing output (no test given)
     if [[ -z "$check" ]]; then
         # work out the output of the correct answer, without showing it
-        expected=$(cd "$WORKDIR/$start_dir" && eval "$answer" 2>&1)
+        expected=$(cd "$WORKDIR/$start_dir" && eval "$answer" < /dev/null 2>&1)
     # end of the expected-output step
     fi
     # blank line for spacing
@@ -291,10 +332,8 @@ challenge() {
             break
         # end of skip check
         fi
-        # block ; & and > to keep practice safe
-        if [[ "$user_cmd" == *";"* || "$user_cmd" == *"&"* || "$user_cmd" == *">"* ]]; then
-            # explain the problem
-            error_msg "Please type just one command. The symbols ; & and > are not needed here."
+        # refuse anything unsafe (the helper explains why)
+        if unsafe_cmd "$user_cmd"; then
             # ask again
             continue
         # end of safety check
@@ -313,8 +352,8 @@ challenge() {
         LAST_CMD="$user_cmd"
         # label the start of the output
         echo -e "${GREEN}--- Output ---${RESET}"
-        # run the learner's command and save what it prints
-        eval "$user_cmd" > "$TMPOUT" 2>&1
+        # run the learner's command and save what it prints (input from /dev/null so it cannot hang)
+        eval "$user_cmd" < /dev/null > "$TMPOUT" 2>&1
         # save the result code (0 means it worked)
         local status=$?
         # show the learner what the command printed
@@ -391,14 +430,21 @@ while true; do
     if [[ -z "$DIRNAME" ]]; then
         # explain the problem
         error_msg "You did not type a name. Please type a directory name, for example: practice"
-    # if the name contains a slash
-    elif [[ "$DIRNAME" == *"/"* ]]; then
+    # only letters, numbers, _ . and - are allowed, and the name must not start with . or -
+    # (this also refuses "." and "..", which would point at folders that already hold your files)
+    elif [[ ! "$DIRNAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
         # explain the problem
-        error_msg "Please use a simple name without the / symbol, for example: practice"
+        error_msg "'$DIRNAME' is not allowed. Use letters, numbers, _ . or - only, and do not start with . or -. For example: practice"
     # if a FILE (not a directory) already has this name
     elif [[ -e "$DIRNAME" && ! -d "$DIRNAME" ]]; then
         # explain the problem
         error_msg "A file called '$DIRNAME' already exists. Choose another name."
+    # if a folder exists that this tutorial did not make and that is not empty
+    elif [[ -d "$DIRNAME" && ! -e "$DIRNAME/.bash_tutorial_workspace" && -n "$(ls -A "$DIRNAME")" ]]; then
+        # explain the problem: the lessons overwrite and delete practice files
+        error_msg "The folder '$DIRNAME' already holds files that this tutorial did not make."
+        # second half of the explanation
+        echo "The lessons change and delete practice files, so please choose a new name."
     # otherwise the name is fine
     else
         # leave the loop
@@ -417,6 +463,8 @@ fi
 cd "$DIRNAME" || { error_msg "Could not enter $DIRNAME"; exit 1; }
 # remember the full path of the practice directory
 WORKDIR=$(pwd)
+# leave a hidden marker so a later run knows this folder is safe to reuse
+touch .bash_tutorial_workspace
 
 # ------------- STEP 2: Example files and subdirectories (silent) -------------
 # create file1.txt as an empty file
