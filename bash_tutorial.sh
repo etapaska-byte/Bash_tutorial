@@ -211,6 +211,26 @@ practice() {
         local status=$?
         # show the learner what the command printed
         cat "$TMPOUT"
+        # examples with no follow-up check (except cd) are meant to print something
+        local expects_output=false
+        # cd and commands with a follow-up check work silently
+        if [[ -z "$check" && "$keyword" != "cd" ]]; then
+            # this example should print something
+            expects_output=true
+        # end of the expects-output check
+        fi
+        # if the command worked but printed nothing when it should have
+        if [[ $status -eq 0 && ! -s "$TMPOUT" && "$expects_output" == true ]]; then
+            # label the end of the output
+            echo -e "${GREEN}--------------${RESET}"
+            # explain the problem
+            error_msg "Your command printed nothing, but this one should print something."
+            # tell the learner what to check
+            echo "Compare it with the yellow command: did you leave out a file name (or the < file)?"
+            # let the learner try again
+            continue
+        # end of the missing-output check
+        fi
         # if the command printed nothing at all
         if [[ ! -s "$TMPOUT" ]]; then
             # reassure the learner that a silent command is normal
